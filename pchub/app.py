@@ -4,6 +4,7 @@ import shutil
 import sys
 import time
 import zipfile
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
@@ -40,6 +41,7 @@ APP_DEFAULTS = {
 
 class PCHubApp(QObject):
     appHotkeyStatusChanged = Signal()
+    catalogChanged = Signal()
     threadErrorRaised = Signal(object, object, str)
 
     def __init__(self, argv):
@@ -54,6 +56,10 @@ class PCHubApp(QObject):
         self.detachedWindows = {}
         self.appHotkeyResult = None
         self.elevationFailed = False
+        self.catalogEntries = []
+        self.catalogError = ""
+        self.catalogLoading = False
+        self.catalogDownloading = set()
 
     # boot -----------------------------------------------------------------
     def run(self):
@@ -149,7 +155,15 @@ class PCHubApp(QObject):
             self.startupMarker.write_text(str(time.time()), encoding="utf-8")
         except OSError:
             pass
-        self.pluginManager.discover(includeUser="--no-user-plugins" not in self.argv, safeMode=self.safeMode)
+        from pchub import PLUGIN_BRANCH, PLUGIN_REPO
+        from pchub.core.plugin_catalog import PluginCatalog
+        from pchub.plugins import BUILTIN_PLUGINS
+        self.pluginCatalog = PluginCatalog(PLUGIN_REPO, PLUGIN_BRANCH, {name.split(".")[2] for name in BUILTIN_PLUGINS},
+                                           f"PCHub/{VERSION}", self)
+        self.pluginCatalog.listed.connect(self._onCatalogListed)
+        self.pluginCatalog.downloaded.connect(self._onCatalogDownloaded)
+        self.pluginManager.discover(includeUser="--no-user-plugins" not in self.argv, safeMode=self.safeMode,
+                                    devPlugins="--dev-plugins" in self.argv)
 
         def progress(index, total, record):
             if splash:
@@ -574,6 +588,8 @@ class PCHubApp(QObject):
             addAction("external-link", tr("common.open"), lambda: self.openPlugin(pluginId))
             addAction("square-arrow-out-up-right", tr("sidebar.openWindow"), lambda: self.detachPlugin(pluginId))
             addAction("settings", tr("sidebar.pluginSettings"), lambda: self.openPlugin(pluginId, settings=True))
+            if self.pluginFolder(pluginId) is not None:
+                addAction("folder-open", tr("sidebar.openPluginFolder"), lambda: self.openPluginFolder(pluginId))
             menu.addSeparator()
 
             def renamePlugin():
@@ -755,6 +771,69 @@ class PCHubApp(QObject):
 
     def openPluginsFolder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(userPluginsDir())))
+
+    def pluginFolder(self, pluginId):
+        """The folder of an installed plugin (None for the built-in one, which is part of the app)."""
+        record = self.pluginManager.records.get(pluginId)
+        folder = getattr(record, "folderPath", None) if record is not None else None
+        return folder if folder and Path(folder).exists() else None
+
+    def openPluginFolder(self, pluginId):
+        folder = self.pluginFolder(pluginId)
+        if folder is None:
+            return False
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        return True
+
+    # plugin catalog (plugins in the repository, downloaded on demand) -----------------------------------
+    def refreshPluginCatalog(self):
+        if self.pluginCatalog.refresh():
+            self.catalogLoading = True
+            self.catalogChanged.emit()
+
+    def _onCatalogListed(self, entries, error):
+        self.catalogLoading = False
+        self.catalogEntries = entries
+        self.catalogError = error
+        self.catalogChanged.emit()
+
+    def catalogInstalledVersion(self, entry):
+        record = self.pluginManager.records.get(entry["pluginId"])
+        if record is None or record.builtin or not record.installed or record.pluginClass is None:
+            return None
+        return record.pluginClass.version
+
+    def installCatalogPlugin(self, entry):
+        if entry["folder"] in self.catalogDownloading:
+            return
+        self.catalogDownloading.add(entry["folder"])
+        self.catalogChanged.emit()
+        self.pluginCatalog.download(entry)
+
+    def _onCatalogDownloaded(self, entry, pluginRoot, error):
+        from pchub.ui.dialogs import showMessage
+        self.catalogDownloading.discard(entry["folder"])
+        try:
+            if error:
+                raise RuntimeError(error)
+            pluginRoot = Path(pluginRoot)
+            tempFolder = pluginRoot.parent
+            record = self.pluginManager.records.get(entry["pluginId"])
+            replacing = entry["pluginId"] if record is not None and not record.builtin else None
+            try:
+                pluginClass = self.pluginManager.inspectFolder(pluginRoot, replacingId=replacing)
+                newRecord = self.pluginManager.installFromFolder(tempFolder, pluginRoot, pluginClass.pluginId,
+                                                                 replace=replacing is not None)
+            except Exception:
+                shutil.rmtree(tempFolder, ignore_errors=True)
+                raise
+            self.notify(APP_NAME, tr("plugins.installed.ok", name=self.pluginManager.displayName(newRecord.pluginId)))
+            if newRecord.status == "error":
+                self.reportPluginProblem(newRecord.pluginId, newRecord.error, newRecord.errorDetails)
+        except Exception as caught:
+            showMessage(self.activeParent(), tr("plugins.catalog.title"), tr("plugins.installFailed", error=caught),
+                        "circle-alert")
+        self.catalogChanged.emit()
 
     def installPluginFromZip(self, zipPath=None):
         from pchub.ui.dialogs import confirm, showMessage

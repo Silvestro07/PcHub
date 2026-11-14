@@ -5,6 +5,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PCHUB_DATA_DIR"] = tempfile.mkdtemp(prefix="pchub-tests-")
+os.environ["PCHUB_DEV_PLUGINS"] = "1"      # tests use the plugins of the source tree as if they were built in
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest

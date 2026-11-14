@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from pchub.core.i18n import T, tr
-from pchub.plugins.oled_saver.overlay import isScreenSelected, screenKey
+from .overlay import isScreenSelected, screenKey
 from pchub.ui.theme import mix, roundedPath, theme, withAlpha
 from pchub.ui.widgets import makeButton, makeLabel
 

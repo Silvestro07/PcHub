@@ -6,7 +6,7 @@ import threading
 import time
 
 from pchub.core.logger import getLogger
-from pchub.plugins.macros.logic import MODIFIER_VK, clickInterval, sortedMods, waitSeconds
+from .logic import MODIFIER_VK, clickInterval, sortedMods, waitSeconds
 
 log = getLogger("plugin.macros.runner")
 TAP_HOLD_SECONDS = 0.012

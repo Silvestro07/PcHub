@@ -1,17 +1,31 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for PC Hub (one-folder build, windowed). Built by build.bat.
 import os
+import sys
 from PyInstaller.utils.hooks import collect_submodules
 
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 
-hiddenImports = collect_submodules("pchub") + ["updater_boot", "pynvml", "send2trash", "psutil", "cv2", "numpy", "pycaw", "pycaw.pycaw", "comtypes", "comtypes.client"]
+sys.path.insert(0, root)
+from pchub.plugins import BUILTIN_PLUGINS
+
+# Only the built-in plugins go into the app. Every other folder of pchub/plugins is a catalog plugin that PC Hub
+# downloads into %APPDATA%\PC Hub\plugins (core/plugin_catalog.py). Its libraries (cv2, psutil...) stay bundled.
+builtinIds = {name.split(".")[2] for name in BUILTIN_PLUGINS}
+pluginsRoot = os.path.join(root, "pchub", "plugins")
+catalogIds = [name for name in sorted(os.listdir(pluginsRoot))
+              if os.path.isdir(os.path.join(pluginsRoot, name)) and name not in builtinIds and name != "__pycache__"]
+catalogModules = [f"pchub.plugins.{name}" for name in catalogIds]
+
+hiddenImports = [name for name in collect_submodules("pchub")
+                 if not any(name == module or name.startswith(module + ".") for module in catalogModules)] \
+    + ["updater_boot", "pynvml", "send2trash", "psutil", "cv2", "numpy", "pycaw", "pycaw.pycaw", "comtypes", "comtypes.client"]
 
 # Non-Python files that live next to plugin code (models, images, json...) are bundled at the same path.
 pluginData = []
-pluginsRoot = os.path.join(root, "pchub", "plugins")
 for folderPath, folderNames, fileNames in os.walk(pluginsRoot):
-    folderNames[:] = [name for name in folderNames if name != "__pycache__"]
+    folderNames[:] = [name for name in folderNames
+                      if name != "__pycache__" and not (folderPath == pluginsRoot and name in catalogIds)]
     for fileName in fileNames:
         if not fileName.endswith((".py", ".pyc")):
             relativeFolder = os.path.relpath(folderPath, root)
@@ -23,7 +37,7 @@ analysis = Analysis(
     binaries=[],
     datas=[(os.path.join(root, "assets"), "assets")] + pluginData,
     hiddenimports=hiddenImports,
-    excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
+    excludes=catalogModules + ["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
               "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.QtQuick", "PySide6.QtQuick3D", "PySide6.QtQml",
               "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtPdf",
               "PySide6.QtBluetooth", "PySide6.QtPositioning", "PySide6.QtLocation", "PySide6.QtSensors"],

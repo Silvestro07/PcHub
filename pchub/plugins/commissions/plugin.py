@@ -11,7 +11,7 @@ from pchub.core.dates import formatCountdown, formatWhen, parseDateTime, toIso
 from pchub.core.i18n import T, language, tr
 from pchub.core.plugin_api import ActiveItem, CalendarItem, HomeWidgetSpec, PluginBase, TrayEntry
 from pchub.core.settings_schema import Choice, NumberInput, Section, Slider, Toggle
-from pchub.plugins.commissions import logic
+from . import logic
 from pchub.ui.calendar_widgets import DateTimeField
 from pchub.ui.dialogs import ThemedDialog, askText, confirm, showMessage
 from pchub.ui.theme import theme
@@ -553,7 +553,7 @@ class CommissionsPlugin(PluginBase):
 
     # export -------------------------------------------------------------------------
     def exportCsv(self, path, commissionId=None):
-        from pchub.plugins.commissions import exports
+        from . import exports
         self._tickWork()
         clientsById = {client["id"]: client for client in self.clients}
         commissions = [self.find(commissionId)] if commissionId else self.commissions
@@ -574,7 +574,7 @@ class CommissionsPlugin(PluginBase):
         return path
 
     def exportReport(self, path, commissionId=None, parent=None):
-        from pchub.plugins.commissions import exports
+        from . import exports
         try:
             if Path(path).suffix.lower() == ".csv":
                 count = self.exportCsv(path, commissionId)

@@ -256,7 +256,51 @@ class PluginCard(Card):
         layout.addLayout(actionsLayout)
 
 
+class CatalogCard(Card):
+    """One plugin of the repository catalog: download it, or update the installed copy."""
+
+    def __init__(self, app, entry, parent=None):
+        super().__init__(parent, padding=14, hoverable=True)
+        from pchub.core.github_updates import versionTuple
+        from pchub.core.paths import assetsDir
+        iconName = entry["icon"] if (assetsDir() / "icons" / f"{entry['icon']}.svg").exists() else "puzzle"
+        layout = QHBoxLayout(self)
+        layout.setSpacing(14)
+        layout.addWidget(IconTile(iconName, 44), 0, Qt.AlignTop)
+        textLayout = QVBoxLayout()
+        textLayout.setSpacing(4)
+        titleRow = QHBoxLayout()
+        titleRow.setSpacing(8)
+        titleRow.addWidget(makeLabel(tr(entry["name"]), "subtitle"))
+        titleRow.addWidget(makeLabel(f"v{entry['version']}", "chip"))
+        if entry.get("requiresAdmin"):
+            titleRow.addWidget(makeLabel(tr("plugins.admin"), "chipWarning"))
+        titleRow.addStretch(1)
+        textLayout.addLayout(titleRow)
+        textLayout.addWidget(makeLabel(tr(entry["description"]), "muted", True))
+        layout.addLayout(textLayout, 1)
+        installedVersion = app.catalogInstalledVersion(entry)
+        if entry["folder"] in app.catalogDownloading:
+            button = makeButton(tr("plugins.catalog.downloading"), "download", "ghost")
+            button.setEnabled(False)
+        elif installedVersion is None:
+            button = makeButton(tr("plugins.catalog.download"), "download", "primary")
+            button.clicked.connect(lambda: app.installCatalogPlugin(entry))
+        elif versionTuple(entry["version"]) > versionTuple(installedVersion):
+            button = makeButton(tr("plugins.catalog.update", version=entry["version"]), "refresh-cw", "primary")
+            button.clicked.connect(lambda: app.installCatalogPlugin(entry))
+        else:
+            button = makeLabel(tr("plugins.catalog.upToDate"), "chip")
+        layout.addWidget(button, 0, Qt.AlignVCenter)
+
+
 class PluginsPage(QWidget):
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.catalogRequested:
+            self.catalogRequested = True
+            QTimer.singleShot(0, self.app.refreshPluginCatalog)      # the list is read from GitHub once, when needed
+
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
         if any(url.toLocalFile().lower().endswith(".zip") for url in urls):
@@ -272,6 +316,7 @@ class PluginsPage(QWidget):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
+        self.catalogRequested = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         scrollArea, self.contentLayout = makeScrollPage((28, 22, 28, 28), 12)
@@ -284,6 +329,9 @@ class PluginsPage(QWidget):
         titleLayout.addWidget(makeLabel(tr("plugins.title"), "title"))
         titleLayout.addWidget(makeLabel(tr("plugins.subtitle"), "muted"))
         headerLayout.addLayout(titleLayout, 1)
+        catalogButton = makeButton(tr("plugins.catalog.refresh"), "download", "ghost")
+        catalogButton.clicked.connect(app.refreshPluginCatalog)
+        headerLayout.addWidget(catalogButton)
         reloadButton = makeButton(tr("plugins.reload"), "rotate-cw", "ghost", tooltip=tr("plugins.reloadTip"))
         reloadButton.clicked.connect(app.reloadUserPluginsWithFeedback)
         headerLayout.addWidget(reloadButton)
@@ -313,6 +361,11 @@ class PluginsPage(QWidget):
         howLayout.addLayout(stepsLayout, 1)
         self.contentLayout.addWidget(howCard)
         self.setAcceptDrops(True)
+        self.catalogHost = QWidget()
+        self.catalogLayout = QVBoxLayout(self.catalogHost)
+        self.catalogLayout.setContentsMargins(0, 0, 0, 0)
+        self.catalogLayout.setSpacing(0)
+        self.contentLayout.addWidget(self.catalogHost)
         self.listHost = QWidget()
         self.listLayout = QVBoxLayout(self.listHost)
         self.listLayout.setContentsMargins(0, 0, 0, 0)
@@ -321,6 +374,9 @@ class PluginsPage(QWidget):
         self.contentLayout.addStretch(1)
         manager = app.pluginManager
         manager.pluginsChanged.connect(self.rebuild)
+        manager.pluginsChanged.connect(self.rebuildCatalog)
+        app.catalogChanged.connect(self.rebuildCatalog)
+        self.rebuildCatalog()
         manager.statusChanged.connect(self._onStatusChanged)
         manager.globalSettingChanged.connect(self._onGlobalChanged)
         self.rebuildTimer = QTimer(self)
@@ -335,6 +391,23 @@ class PluginsPage(QWidget):
     def _onGlobalChanged(self, pluginId, key, value):
         if key in ("hidden", "enabled", "customName", "customIcon"):
             self.rebuildTimer.start()
+
+    def rebuildCatalog(self):
+        clearLayout(self.catalogLayout)
+        app = self.app
+        entries = sorted(app.catalogEntries, key=lambda entry: tr(entry["name"]).lower())
+        sectionLabel = makeLabel(f"{tr('plugins.catalog.title').upper()} · {len(entries)}", "section")
+        sectionLabel.setContentsMargins(6, 6, 0, 0)
+        self.catalogLayout.addWidget(sectionLabel)
+        self.catalogLayout.addWidget(makeLabel(tr("plugins.catalog.subtitle"), "muted", True))
+        if app.catalogLoading and not entries:
+            self.catalogLayout.addWidget(makeLabel(tr("plugins.catalog.loading"), "muted", True))
+        elif app.catalogError:
+            self.catalogLayout.addWidget(makeLabel(tr("plugins.catalog.error", error=app.catalogError), "danger", True))
+        elif not entries:
+            self.catalogLayout.addWidget(makeLabel(tr("plugins.catalog.empty"), "muted", True))
+        for entry in entries:
+            self.catalogLayout.addWidget(CatalogCard(app, entry))
 
     def rebuild(self):
         clearLayout(self.listLayout)

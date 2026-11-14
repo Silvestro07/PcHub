@@ -98,6 +98,8 @@ class PluginGlobalAdapter(FormAdapter):
     def invokeAction(self, setting):
         if setting.key == "changeIcon":
             self.app.changePluginIcon(self.pluginId)
+        elif setting.key == "openFolder":
+            self.app.openPluginFolder(self.pluginId)
         elif setting.key == "uninstall":
             self.app.requestUninstall(self.pluginId)
 

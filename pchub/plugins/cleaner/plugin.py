@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
 from pchub.core.i18n import T, formatBytes, formatNumber, tr, language
 from pchub.core.plugin_api import ActiveItem, HomeWidgetSpec, PluginBase
 from pchub.core.settings_schema import ActionButton, Section, Slider, Toggle
-from pchub.plugins.cleaner import engine
+from . import engine
 from pchub.ui.dialogs import ThemedDialog, confirm, showMessage
 from pchub.ui.theme import theme
 from pchub.ui.widgets import (Card, EmptyState, IconTile, IconWidget, MeterBar, ToggleSwitch, clearLayout, divider,

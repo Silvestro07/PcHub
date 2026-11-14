@@ -15,9 +15,9 @@ from pchub.core.paths import isWindows
 from pchub.core.plugin_api import ActiveItem, HomeWidgetSpec, PluginBase, TrayEntry
 from pchub.core.settings_schema import HotkeySetting, Section, Toggle
 from pchub.core.dates import toIso
-from pchub.plugins.macros import logic
-from pchub.plugins.macros.runner import MacroRun
-from pchub.plugins.macros.sender import createSender
+from . import logic
+from .runner import MacroRun
+from .sender import createSender
 
 log = getLogger("plugin.macros")
 TEXT = {
@@ -535,7 +535,7 @@ class MacrosPlugin(PluginBase):
         self.recording.active = True
         self.recording.startedAt = time.monotonic()
         self.recordingStateChanged.emit("recording", 0)
-        from pchub.plugins.macros.page import RecordingIndicator
+        from .page import RecordingIndicator
         self.recordingIndicator = RecordingIndicator(self)
         self.recordingIndicator.show()
 
@@ -575,11 +575,11 @@ class MacrosPlugin(PluginBase):
 
     # integrations ---------------------------------------------------------------------------------------------
     def createPage(self):
-        from pchub.plugins.macros.page import MacrosPage
+        from .page import MacrosPage
         return MacrosPage(self)
 
     def homeWidgets(self):
-        from pchub.plugins.macros.page import MacrosHomeWidget
+        from .page import MacrosHomeWidget
         return [HomeWidgetSpec("macros.list", T("Macro", "Macros"), lambda: MacrosHomeWidget(self),
                                T("Le tue macro con il loro tasto: avviale o fermale da qui.",
                                  "Your macros with their key: start or stop them from here."), "zap", "wide",

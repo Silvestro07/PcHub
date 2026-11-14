@@ -32,7 +32,13 @@ Made with Python + PySide6. It ships as a real installer, lives in the tray, use
 - **Automatic updates from GitHub** (this repository): small app updates, single-plugin updates, and automatic rollback if an update doesn't start.
 - Every effect can be switched off: animations, mouse-reactive "liquid" containers, parallax.
 
-### Built-in plugins
+### Plugins
+
+PC Hub installs clean: only **PC Monitor** (performance) is built in. Every other plugin below lives in this repository
+(`pchub/plugins/<id>/`) and is downloaded from the app: **Plugins › Plugin catalog › Download** (the same button updates
+it). Downloaded plugins go to `%APPDATA%\PC Hub\plugins\<id>\` like any plugin you install yourself; right-click a
+plugin in the sidebar (or open its settings) › **Open plugin folder** to find it. Your own plugins can be added there too.
+
 | Plugin | What it does |
 |---|---|
 | **OLED Saver** | Blacks out the screen when you walk away (webcam, YuNet face detection) and dims it gradually when you look away. Wakes up as soon as you look back. You choose the monitors, and you can calibrate both "looking at the screen" and your usual distractions. |
@@ -79,8 +85,15 @@ The `BUILD_LEVEL` in `pchub/__init__.py` decides which way an app update goes:
 If the first start after an update crashes, PC Hub goes back to the previous version by itself.
 
 ### Publishing (maintainers)
-Push to `main`. [`.github/workflows/release.yml`](.github/workflows/release.yml) works out what changed
-(`tools/release_plan.py`) and publishes it by itself:
+Run `publish-app.bat` from the project root (or `tools\\publish-app.bat`). If the project was downloaded as a ZIP,
+the script automatically connects the folder to this repository without overwriting your extracted files. It then
+syncs with `origin/main`, increments the patch version automatically for every non-empty update, commits the changes,
+and pushes to `main` without asking for a commit message. It increments `BUILD_LEVEL` when executable/dependency
+files change. If a push fails, the local commit is kept; running the script again retries the push without incrementing
+the version again. Repository-only files omitted from a source ZIP are not staged for deletion.
+
+After the push, the GitHub Actions workflow is responsible for creating releases. Its workflow files must exist in
+the GitHub repository for release automation to run:
 - **`VERSION` went up** in `pchub/__init__.py`: the workflow publishes release `vX.Y.Z` with the update zip, then a
   Windows job builds and attaches `PCHub-Setup-X.Y.Z.exe`.
 - **Only a plugin's `version` went up**: the workflow publishes release `plugin-<id>-<version>` with that plugin's zip.
@@ -134,7 +147,7 @@ updater_boot.py         applies/rolls back quick updates (frozen in the exe)
 pchub/app.py            application: windows, tray, hotkeys, updates, error handling
 pchub/core/             plugin manager, settings, storage, hotkeys, input hooks, updates, i18n
 pchub/ui/               theme (glass/clay), widgets, pages, dialogs, alerts
-pchub/plugins/          built-in plugins (one folder each)
+pchub/plugins/          PC Monitor (built in) and the catalog plugins (downloaded by the app, one folder each)
 assets/                 icons (Lucide), fonts, plugin template
 build/                  PyInstaller spec, Inno Setup script
 tools/                  update/release builders, screenshots, icon

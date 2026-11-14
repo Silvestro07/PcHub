@@ -11,8 +11,8 @@ from pchub.core import winapi
 from pchub.core.dates import formatWhen, parseDateTime
 from pchub.core.i18n import T, tr
 from pchub.core.paths import isWindows
-from pchub.plugins.macros import logic
-from pchub.plugins.macros.plugin import macroTitle
+from . import logic
+from .plugin import macroTitle
 from pchub.ui.dialogs import confirm, pickIcon
 from pchub.ui.pickers import ChipGroup, ColorSwatches, ITEM_COLORS
 from pchub.ui.theme import roundedPath, theme, withAlpha

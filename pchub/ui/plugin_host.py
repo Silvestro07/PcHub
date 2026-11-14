@@ -46,6 +46,12 @@ def globalSchema(app, record):
                 lambda: tr("common.yes") if pluginClass.requiresAdmin else tr("common.no"), icon="shield"),
         InfoRow("infoRestartable", tr("plugin.global.restartable"),
                 lambda: tr("common.yes") if pluginClass.restartable else tr("common.no"), icon="rotate-cw"),
+    ]
+    if app.pluginFolder(record.pluginId) is not None:
+        schema.append(ActionButton("openFolder", tr("plugin.global.openFolder"), action=None,
+                                   description=tr("plugin.global.openFolderDesc"),
+                                   buttonText=tr("plugin.global.openFolderButton"), pinnable=False, icon="folder-open"))
+    schema += [
         Section(tr("plugin.global.danger")),
         ActionButton("uninstall", tr("plugin.global.uninstall"), action=None, description=tr("plugin.global.uninstallDesc"),
                      buttonText=tr("plugin.global.uninstallButton"), danger=True, pinnable=False, icon="trash-2"),

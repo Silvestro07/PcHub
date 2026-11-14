@@ -24,6 +24,14 @@ def includeFile(filePath):
     return filePath.is_file() and "__pycache__" not in filePath.parts and filePath.suffix != ".pyc"
 
 
+def isCatalogPlugin(filePath):
+    """Plugins that are not built in are downloaded by the app from the repository, never shipped with it."""
+    from pchub.plugins import BUILTIN_PLUGINS
+    relative = filePath.relative_to(root).parts
+    return len(relative) > 3 and relative[:2] == ("pchub", "plugins") \
+        and relative[2] not in {name.split(".")[2] for name in BUILTIN_PLUGINS}
+
+
 def pluginVersion(pluginId):
     source = (root / "pchub" / "plugins" / pluginId / "plugin.py").read_text(encoding="utf-8")
     match = re.search(r'^\s+version\s*=\s*"([^"]+)"', source, re.M)
@@ -38,7 +46,7 @@ def buildAppUpdate(outputFolder):
         archive.writestr("update.json", json.dumps({"version": VERSION, "buildLevel": BUILD_LEVEL}))
         for folderName in ("pchub", "assets"):
             for filePath in sorted((root / folderName).rglob("*")):
-                if includeFile(filePath):
+                if includeFile(filePath) and not isCatalogPlugin(filePath):
                     archive.write(filePath, filePath.relative_to(root).as_posix())
     return outputPath
 

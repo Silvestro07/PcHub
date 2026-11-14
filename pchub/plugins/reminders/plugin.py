@@ -8,7 +8,7 @@ from pchub.core.events import AutomationAction
 from pchub.core.i18n import T, tr
 from pchub.core.plugin_api import ActiveItem, CalendarItem, HomeWidgetSpec, PluginBase, TrayEntry
 from pchub.core.settings_schema import HotkeySetting, Section, Slider, Toggle
-from pchub.plugins.reminders import logic
+from . import logic
 from pchub.ui.calendar_widgets import DateTimeField, RecurrenceEditor
 from pchub.ui.dialogs import ThemedDialog, confirm
 from pchub.ui.pickers import ITEM_COLORS, ColorSwatches

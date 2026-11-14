@@ -22,7 +22,7 @@ def hub(qtApp, tmp_path_factory):
     from pchub.app import PCHubApp
     collector = ErrorCollector()
     logging.getLogger("pchub").addHandler(collector)
-    application = PCHubApp(["pchub", "--no-splash", "--no-user-plugins"])
+    application = PCHubApp(["pchub", "--no-splash", "--no-user-plugins", "--dev-plugins"])
     assert application.setup()
     application.mainWindow.show()
     application.mainWindow.resize(1300, 840)
@@ -40,8 +40,8 @@ def test_every_page_renders(hub):
         processEvents(260)
         assert window.currentKey == key
         window.grab()
-    from pchub.plugins import BUILTIN_PLUGINS
-    assert set(hub.hosts) == {moduleName.split(".")[-2] for moduleName in BUILTIN_PLUGINS}
+    from pchub.plugins import SOURCE_PLUGINS
+    assert set(hub.hosts) == {moduleName.split(".")[-2] for moduleName in SOURCE_PLUGINS}
 
 
 def test_theme_switch_is_live(hub):

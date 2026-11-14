@@ -12,7 +12,7 @@ from pchub.core.i18n import T, tr
 from pchub.core.input_hooks import hookService
 from pchub.core.plugin_api import ActiveItem, HomeWidgetSpec, PluginBase, TrayEntry
 from pchub.core.settings_schema import Choice, CustomRow, HotkeySetting, NumberInput, Section, Slider, TextInput, Toggle
-from pchub.plugins.oled_saver.logic import (DEFAULT_BASE_PITCH, DEFAULT_BASE_YAW, MODE_AWAY, MODE_DIM, MODE_MANUAL,
+from .logic import (DEFAULT_BASE_PITCH, DEFAULT_BASE_YAW, MODE_AWAY, MODE_DIM, MODE_MANUAL,
                                             MODE_NORMAL, DimController, PresenceTracker, estimatePose, pickMainFace,
                                             limitsFor, classifyDistraction, isLookingAway)
 from pchub.ui.theme import roundedPath, theme, withAlpha
@@ -105,7 +105,7 @@ def sensitivityFormatter(value):
 
 
 def _screenPickerFactory(row):
-    from pchub.plugins.oled_saver.screen_picker import ScreenPicker
+    from .screen_picker import ScreenPicker
     adapter = row.adapter
     return ScreenPicker(adapter.app.pluginManager.records[adapter.pluginId].instance)
 
@@ -261,8 +261,8 @@ class OledSaverPlugin(PluginBase):
 
     # lifecycle ------------------------------------------------------------
     def start(self):
-        from pchub.plugins.oled_saver.overlay import OverlayController
-        from pchub.plugins.oled_saver.vision import CameraWorker
+        from .overlay import OverlayController
+        from .vision import CameraWorker
         self.overlay = OverlayController(self)
         self.overlay.setSelectedScreens(self.selectedScreenKeys())
         self.overlay.overlayClicked.connect(self._onOverlayClicked)
@@ -302,7 +302,7 @@ class OledSaverPlugin(PluginBase):
     def selectedScreenKeys(self):
         """Keys of the monitors to darken, None = all of them."""
         from PySide6.QtGui import QGuiApplication
-        from pchub.plugins.oled_saver.overlay import screenKey
+        from .overlay import screenKey
         selected = self.setting("selectedScreens")
         if selected is None and self.setting("screens") == "primary" and QGuiApplication.primaryScreen():
             return [screenKey(QGuiApplication.primaryScreen())]
@@ -310,7 +310,7 @@ class OledSaverPlugin(PluginBase):
 
     def toggleScreen(self, screen):
         from PySide6.QtGui import QGuiApplication
-        from pchub.plugins.oled_saver.overlay import isScreenSelected, screenKey
+        from .overlay import isScreenSelected, screenKey
         current = self.selectedScreenKeys()
         chosen = [screenKey(item) for item in QGuiApplication.screens() if isScreenSelected(item, current)]
         key = screenKey(screen)

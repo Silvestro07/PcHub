@@ -1,6 +1,7 @@
 import importlib
 import importlib.util
 import importlib.machinery
+import os
 import shutil
 import sys
 import tempfile
@@ -240,17 +241,17 @@ class PluginManager(QObject):
         self.activeRegistry.visibilityChecker = lambda pluginId: bool(self.globalSetting(pluginId, "showInActive"))
 
     # discovery -----------------------------------------------------------
-    def discover(self, includeUser=True, safeMode=False):
+    def discover(self, includeUser=True, safeMode=False, devPlugins=None):
         """safeMode: user plugins are listed but not loaded (used after a crash at startup).
-        A user plugin switched off by the user is never imported either, so a broken one can't hurt."""
+        A user plugin switched off by the user is never imported either, so a broken one can't hurt.
+        devPlugins: also load the catalog plugins straight from the source tree (development and tests; None = the
+        PCHUB_DEV_PLUGINS=1 environment variable decides)."""
+        if devPlugins is None:
+            devPlugins = os.environ.get("PCHUB_DEV_PLUGINS") == "1"
         from pchub.core.plugin_updates import activeUpdates
-        from pchub.plugins import BUILTIN_PLUGINS
+        from pchub.plugins import BUILTIN_PLUGINS, SOURCE_PLUGINS
         uninstalledIds = set(self.appStore.get("plugins.__uninstalled", []))
-        moduleNames = list(BUILTIN_PLUGINS)
-        for pluginId in sorted(activeUpdates):
-            moduleName = f"pchub.plugins.{pluginId}.plugin"
-            if moduleName not in moduleNames:
-                moduleNames.append(moduleName)
+        moduleNames = list(SOURCE_PLUGINS if devPlugins else BUILTIN_PLUGINS)
         for moduleName in moduleNames:
             self._discoverModule(moduleName, uninstalledIds)
         if includeUser:
@@ -428,6 +429,7 @@ class PluginManager(QObject):
             self._setStatus(record, "blocked")
             return
         try:
+            record.status = "running"  # start() may call isRunning(); the signal goes out only after start() works
             record.instance.start()
             record.error = ""
             self._setStatus(record, "running")
@@ -747,18 +749,30 @@ class PluginManager(QObject):
         if pluginRoot is None:
             shutil.rmtree(tempFolder, ignore_errors=True)
             raise ValueError("plugin.py not found")
-        module, moduleName = self._importUserPlugin(pluginRoot)
+        try:
+            pluginClass = self.inspectFolder(pluginRoot)
+        except Exception:
+            shutil.rmtree(tempFolder, ignore_errors=True)
+            raise
+        return tempFolder, pluginRoot, pluginClass
+
+    def inspectFolder(self, pluginRoot, replacingId=None):
+        """Imports a plugin folder only to read its class. Raises when it is not a valid plugin or its id is taken
+        (replacingId = the id of the installed plugin this folder is going to replace)."""
+        module, moduleName = self._importUserPlugin(Path(pluginRoot))
         try:
             pluginClass = self._findPluginClass(module)
         finally:
             _forgetPluginModules(moduleName.rsplit(".", 1)[0])
-        if pluginClass.pluginId in self.records:
-            shutil.rmtree(tempFolder, ignore_errors=True)
+        if pluginClass.pluginId in self.records and pluginClass.pluginId != replacingId:
             raise ValueError(f"a plugin with id '{pluginClass.pluginId}' already exists")
-        return tempFolder, pluginRoot, pluginClass
+        return pluginClass
 
-    def installFromFolder(self, tempFolder, pluginRoot, pluginId):
+    def installFromFolder(self, tempFolder, pluginRoot, pluginId, replace=False):
+        """replace=True: an installed user plugin with this id is removed first (its settings and data are kept)."""
         targetFolder = userPluginsDir() / pluginId
+        if replace and pluginId in self.records and not self.records[pluginId].builtin:
+            self.uninstall(pluginId, removeData=False)
         if targetFolder.exists():
             raise ValueError("target folder already exists")
         shutil.copytree(pluginRoot, targetFolder)
