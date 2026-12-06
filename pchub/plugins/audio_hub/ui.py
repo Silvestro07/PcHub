@@ -244,8 +244,14 @@ class AudioPage(QWidget):
         from .virtual_setup import MicrophonePage
         self.microphone = MicrophonePage(plugin)
         self.tabs.addTab(self.microphone, 'Microfono e filtri')
-        from .soundboard_ui import SoundboardPage
-        self.tabs.addTab(SoundboardPage(plugin), 'Soundboard')
+        try:
+            from .soundboard_ui import SoundboardPage
+            self.tabs.addTab(SoundboardPage(plugin), 'Soundboard')
+        except Exception as error:
+            # A soundboard problem must never take the mixer and microphone pages down.
+            failed = QWidget()
+            QVBoxLayout(failed).addWidget(makeLabel(f'Soundboard non disponibile: {error!r}', 'danger', wordWrap=True))
+            self.tabs.addTab(failed, 'Soundboard')
         prefs, pref_layout = scroll_page()
         self.adapter = PreferencesAdapter(plugin)
         pref_layout.addWidget(makeLabel('Personalizza i controlli', 'section'))

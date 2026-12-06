@@ -3,10 +3,10 @@
 Keys come from the PC Hub keyboard hook (key down AND key up, any key or combination). The hook never blocks a key:
 everything pressed still reaches the focused app.
 """
+import os
+import struct
 import threading
 import time
-import uuid
-import wave
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +33,10 @@ _NAMES = {
     0xBE: '.', 0xBF: '/', 0xC0: 'ò', 0xDB: "'", 0xDC: '\\', 0xDD: 'ì', 0xDE: 'à',
     0x11: 'Ctrl', 0x12: 'Alt', 0x10: 'Maiusc', 0x5B: 'Win',
 }
+
+
+def newId():
+    return os.urandom(4).hex()
 
 
 def normalizeKey(virtualKey):
@@ -67,29 +71,54 @@ def _resample(samples, rate):
 
 
 def _decodeWav(path):
-    with wave.open(str(path), 'rb') as source:
-        channels, width, rate = source.getnchannels(), source.getsampwidth(), source.getframerate()
-        raw = source.readframes(min(source.getnframes(), (MAX_SECONDS + 1) * rate))
-    if width == 1:
-        data = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
-    elif width == 2:
-        data = np.frombuffer(raw, '<i2').astype(np.float32) / 32768
-    elif width == 3:
-        packed = np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(np.int32)
+    """Own RIFF reader: the packaged PC Hub does not ship the stdlib 'wave' module."""
+    raw = Path(path).read_bytes()
+    if raw[:4] != b'RIFF' or raw[8:12] != b'WAVE':
+        raise ValueError('Non è un file WAV.')
+    position, fmt, data = 12, None, None
+    while position + 8 <= len(raw):
+        chunk, size = raw[position:position + 4], int.from_bytes(raw[position + 4:position + 8], 'little')
+        body = position + 8
+        if chunk == b'fmt ' and size >= 16:
+            tag, channels, rate, _, _, bits = struct.unpack('<HHIIHH', raw[body:body + 16])
+            if tag == 0xFFFE and size >= 26:        # WAVE_FORMAT_EXTENSIBLE
+                tag = int.from_bytes(raw[body + 24:body + 26], 'little')
+            fmt = (tag, max(1, channels), rate, bits)
+        elif chunk == b'data':
+            data = raw[body:body + size]
+            break
+        position = body + size + (size & 1)
+    if fmt is None or data is None:
+        raise ValueError('WAV non valido.')
+    tag, channels, rate, bits = fmt
+    width = bits // 8
+    data = data[:len(data) // (width * channels) * (width * channels)][:(MAX_SECONDS + 1) * rate * width * channels]
+    if tag == 1 and bits == 8:
+        values = (np.frombuffer(data, np.uint8).astype(np.float32) - 128) / 128
+    elif tag == 1 and bits == 16:
+        values = np.frombuffer(data, '<i2').astype(np.float32) / 32768
+    elif tag == 1 and bits == 24:
+        packed = np.frombuffer(data, np.uint8).reshape(-1, 3).astype(np.int32)
         value = packed[:, 0] | (packed[:, 1] << 8) | (packed[:, 2] << 16)
-        data = np.where(value >= 1 << 23, value - (1 << 24), value).astype(np.float32) / (1 << 23)
-    elif width == 4:
-        data = np.frombuffer(raw, '<i4').astype(np.float32) / 2147483648
+        values = np.where(value >= 1 << 23, value - (1 << 24), value).astype(np.float32) / (1 << 23)
+    elif tag == 1 and bits == 32:
+        values = np.frombuffer(data, '<i4').astype(np.float32) / 2147483648
+    elif tag == 3 and bits == 32:
+        values = np.frombuffer(data, '<f4').astype(np.float32)
+    elif tag == 3 and bits == 64:
+        values = np.frombuffer(data, '<f8').astype(np.float32)
     else:
         raise ValueError('Formato WAV non supportato.')
-    data = data[:len(data) // channels * channels].reshape(-1, channels).mean(axis=1)
-    return _resample(data, rate)
+    return _resample(values.reshape(-1, channels).mean(axis=1), rate)
 
 
 def _decodeWithQt(path):
     """MP3 (and anything else the system can decode) through Qt Multimedia. Must run on the GUI thread."""
     from PySide6.QtCore import QEventLoop, QUrl
-    from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
+    try:
+        from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat
+    except ImportError:
+        raise ValueError('Questa versione di PC Hub non può leggere MP3 o altri formati: usa un file WAV.')
     decoder = QAudioDecoder()
     wanted = QAudioFormat()
     wanted.setSampleRate(RATE)
@@ -239,7 +268,7 @@ class Soundboard(QObject):
         super().__init__(plugin)
         self.plugin = plugin
         data = plugin.context.getData('soundboard', {}) or {}
-        self.sounds = [dict(id=str(s.get('id') or uuid.uuid4().hex[:8]), name=str(s.get('name', '')), path=str(s.get('path', '')),
+        self.sounds = [dict(id=str(s.get('id') or newId()), name=str(s.get('name', '')), path=str(s.get('path', '')),
                             volume=int(s.get('volume', 100)), combo=[normalizeKey(int(k)) for k in s.get('combo', [])])
                        for s in data.get('sounds', []) if isinstance(s, dict)]
         self.antiCombo = [normalizeKey(int(k)) for k in data.get('antiNoise', [])]
@@ -316,7 +345,7 @@ class Soundboard(QObject):
         return next((s for s in self.sounds if s['id'] == soundId), None)
 
     def addSound(self, path):
-        sound = dict(id=uuid.uuid4().hex[:8], name=Path(path).stem, path=str(path), volume=100, combo=[])
+        sound = dict(id=newId(), name=Path(path).stem, path=str(path), volume=100, combo=[])
         self.load(sound)
         if sound['id'] in self.errors:
             self.notice.emit(f"{sound['name']}: {self.errors[sound['id']]}")
