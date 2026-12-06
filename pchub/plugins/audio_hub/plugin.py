@@ -32,7 +32,7 @@ class Plugin(PluginBase):
     name = T('Audio Hub', 'Audio Hub')
     description = T('Mixer app, controlli rapidi e microfono con riduzione del rumore.',
                     'App mixer, quick controls and microphone noise reduction.')
-    icon, version, author = 'headphones', '2.2.0', 'PC Hub'
+    icon, version, author = 'headphones', '2.2.1', 'PC Hub'
     settingsInPage = True
     changed = Signal()
     settingUpdated = Signal(str, object)
