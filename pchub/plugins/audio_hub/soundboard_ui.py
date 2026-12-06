@@ -1,8 +1,9 @@
 """Soundboard tab: sounds with their keys, the anti-noise key and the 10 s confirmation banner."""
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QSlider, QFileDialog, QSizePolicy
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QSlider, QFileDialog, QSizePolicy,
+                               QDoubleSpinBox)
 from pchub.ui.widgets import Card, makeButton, makeLabel
-from .soundboard import SOUND_FILTER, comboText
+from .soundboard import MODES, SOUND_FILTER, comboText
 from .ui import scroll_page
 
 
@@ -41,7 +42,8 @@ class SoundRow(Card):
         self.title.setToolTip(sound['path'])
         head.addWidget(self.title, 1)
         test = makeButton('Prova', 'play')
-        test.clicked.connect(lambda: page.board().trigger(self.id, force=True))
+        test.clicked.connect(lambda: page.board().preview(self.id))
+        test.setToolTip('Riproduce il tratto scelto. Premi di nuovo per fermarlo.')
         remove = makeButton('', 'trash-2', tooltip='Elimina il suono')
         remove.clicked.connect(lambda: page.board().removeSound(self.id))
         head.addWidget(test)
@@ -62,6 +64,49 @@ class SoundRow(Card):
         volume.addWidget(self.slider, 1)
         volume.addWidget(self.value)
         layout.addLayout(volume)
+        trim = QHBoxLayout()
+        trim.addWidget(makeLabel('Inizio', 'muted'))
+        self.start = QDoubleSpinBox()
+        self.end = QDoubleSpinBox()
+        for box, name in ((self.start, 'Inizio del suono in secondi'), (self.end, 'Fine del suono in secondi')):
+            box.setDecimals(2)
+            box.setSingleStep(0.1)
+            box.setSuffix(' s')
+            box.setKeyboardTracking(False)
+            box.setAccessibleName(name)
+        total = page.board().duration(self.id)
+        self.start.setRange(0, max(0.0, total - 0.01))
+        self.end.setRange(0, total)
+        self.end.setSpecialValueText('Fino alla fine')
+        self.start.setValue(sound['start'])
+        self.end.setValue(sound['end'])
+        trim.addWidget(self.start)
+        trim.addWidget(makeLabel('Fine', 'muted'))
+        trim.addWidget(self.end)
+        trim.addWidget(makeLabel(f'di {total:.2f} s', 'muted'))
+        trim.addStretch()
+        layout.addLayout(trim)
+        self.start.valueChanged.connect(self.trimChanged)
+        self.end.valueChanged.connect(self.trimChanged)
+        modes = QHBoxLayout()
+        modes.addWidget(makeLabel('Premendo di nuovo il tasto', 'muted'))
+        self.mode = QComboBox()
+        for mode, text in MODES:
+            self.mode.addItem(text, mode)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(sound['mode'])))
+        self.mode.setAccessibleName('Comportamento del tasto')
+        self.mode.activated.connect(lambda i: page.board().setMode(self.id, self.mode.itemData(i)))
+        modes.addWidget(self.mode, 1)
+        layout.addLayout(modes)
+
+    def trimChanged(self):
+        start, end = self.start.value(), self.end.value()
+        if end and end <= start:
+            self.end.blockSignals(True)
+            self.end.setValue(0)             # an end before the start means "until the end"
+            self.end.blockSignals(False)
+            end = 0.0
+        self.page.board().setTrim(self.id, start, end)
 
     def sync(self, sound, error):
         self.key.sync(sound['combo'])

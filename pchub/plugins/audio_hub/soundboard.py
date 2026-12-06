@@ -180,17 +180,31 @@ def loadSound(path):
 
 
 # --- playback ------------------------------------------------------------------------------------------------
+FADE = 240                    # samples (5 ms) of fade-out when a sound is stopped, to avoid a click
+MODES = (('restart', 'Ripartire da capo'), ('toggle', 'Fermare se sta suonando'), ('hold', 'Suona solo tenendo premuto'))
+
+
 class Mixer:
     """Sounds playing right now. The microphone thread calls mix() once per 10 ms frame."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.voices = []
+        self.voices = []          # [soundId, samples, position, gain, fadeLeft or None]
 
     def play(self, soundId, samples, gain):
         with self.lock:
             self.voices = [v for v in self.voices if v[0] != soundId]   # same sound again = restart
-            self.voices.append([soundId, samples, 0, gain])
+            self.voices.append([soundId, samples, 0, gain, None])
+
+    def isPlaying(self, soundId):
+        with self.lock:
+            return any(v[0] == soundId and v[4] is None for v in self.voices)
+
+    def stopSound(self, soundId):
+        with self.lock:
+            for voice in self.voices:
+                if voice[0] == soundId and voice[4] is None:
+                    voice[4] = FADE
 
     def stop(self):
         with self.lock:
@@ -203,10 +217,16 @@ class Mixer:
                 return frame
             out = frame.copy()
             for voice in self.voices:
-                _, samples, position, gain = voice
+                _, samples, position, gain, fade = voice
                 count = min(len(frame), len(samples) - position)
+                chunk = samples[position:position + count] * gain
+                if fade is not None:
+                    chunk = chunk * np.clip((fade - np.arange(count)) / FADE, 0, 1).astype(np.float32)
+                    voice[4] = fade - count
+                    if voice[4] <= 0:
+                        count = len(samples) - position           # faded out: finished
                 if audible:
-                    out[:count] += samples[position:position + count] * gain
+                    out[:len(chunk)] += chunk
                 voice[2] = position + count
             self.voices = [v for v in self.voices if v[2] < len(v[1])]
         return np.clip(out, -.98, .98).astype(np.float32) if audible else frame
@@ -216,14 +236,21 @@ class LocalPlayer:
     """Plays a sound on the real speakers/headphones (monitor)."""
 
     def __init__(self):
-        self.tokens, self.generation = {}, 0
+        self.tokens, self.generation, self.active = {}, 0, set()
 
     def stop(self):
         self.generation += 1
 
+    def stopSound(self, soundId):
+        self.tokens[soundId] = None
+
+    def isPlaying(self, soundId):
+        return soundId in self.active
+
     def play(self, soundId, samples, gain, outputName):
         token, generation = object(), self.generation
         self.tokens[soundId] = token
+        self.active.add(soundId)
 
         def worker():
             audio, stream = None, None
@@ -235,7 +262,7 @@ class LocalPlayer:
                 audio.check(audio.lib.Pa_OpenStream(C.byref(stream), None, C.byref(StreamParams(index, channels, 1, .03, None)),
                                                     RATE, 0, 0, None, None))
                 audio.check(audio.lib.Pa_StartStream(stream))
-                step = 2400
+                step = 1200
                 for start in range(0, len(samples), step):
                     if generation != self.generation or self.tokens.get(soundId) is not token:
                         return
@@ -246,6 +273,8 @@ class LocalPlayer:
             except Exception:
                 pass      # a failed monitor must never affect the microphone path
             finally:
+                if self.tokens.get(soundId) is token:
+                    self.active.discard(soundId)
                 try:
                     if audio and stream is not None and stream.value:
                         audio.lib.Pa_CloseStream(stream)
@@ -269,7 +298,8 @@ class Soundboard(QObject):
         self.plugin = plugin
         data = plugin.context.getData('soundboard', {}) or {}
         self.sounds = [dict(id=str(s.get('id') or newId()), name=str(s.get('name', '')), path=str(s.get('path', '')),
-                            volume=int(s.get('volume', 100)), combo=[normalizeKey(int(k)) for k in s.get('combo', [])])
+                            volume=int(s.get('volume', 100)), start=float(s.get('start', 0) or 0),
+                            end=float(s.get('end', 0) or 0), mode=s.get('mode') if s.get('mode') in dict(MODES) else 'restart', combo=[normalizeKey(int(k)) for k in s.get('combo', [])])
                        for s in data.get('sounds', []) if isinstance(s, dict)]
         self.antiCombo = [normalizeKey(int(k)) for k in data.get('antiNoise', [])]
         self.samples, self.errors = {}, {}
@@ -278,6 +308,7 @@ class Soundboard(QObject):
         self.pressed, self.table = set(), []
         self.capture, self.pending = None, None
         self.holdCombo, self.holdPrev, self.hooked = None, None, False
+        self.holdSounds = {}
         self.confirmTimer = QTimer(self)
         self.confirmTimer.setSingleShot(True)
         self.confirmTimer.timeout.connect(self.discard)
@@ -345,7 +376,7 @@ class Soundboard(QObject):
         return next((s for s in self.sounds if s['id'] == soundId), None)
 
     def addSound(self, path):
-        sound = dict(id=newId(), name=Path(path).stem, path=str(path), volume=100, combo=[])
+        sound = dict(id=newId(), name=Path(path).stem, path=str(path), volume=100, start=0.0, end=0.0, mode='restart', combo=[])
         self.load(sound)
         if sound['id'] in self.errors:
             self.notice.emit(f"{sound['name']}: {self.errors[sound['id']]}")
@@ -378,14 +409,69 @@ class Soundboard(QObject):
         self._save()
         self.refresh()
 
+    def setTrim(self, soundId, start, end):
+        sound = self.find(soundId)
+        if sound:
+            sound['start'], sound['end'] = max(0.0, float(start)), max(0.0, float(end))
+            self._save()
+
+    def setMode(self, soundId, mode):
+        sound = self.find(soundId)
+        if sound and mode in dict(MODES):
+            sound['mode'] = mode
+            self._save()
+
+    def duration(self, soundId):
+        samples = self.samples.get(soundId)
+        return len(samples) / RATE if samples is not None else 0.0
+
+    def segment(self, sound):
+        """The part of the sound to play: from 'start' to 'end' seconds (end 0 = until the end of the file)."""
+        samples = self.samples.get(sound['id'])
+        if samples is None:
+            return None
+        first = int(sound['start'] * RATE)
+        last = int(sound['end'] * RATE) if sound['end'] > sound['start'] else len(samples)
+        part = samples[first:last]
+        return part if len(part) >= RATE // 100 else None
+
+    def isPlaying(self, soundId):
+        return self.mixer.isPlaying(soundId) or self.player.isPlaying(soundId)
+
+    def stopSound(self, soundId):
+        self.mixer.stopSound(soundId)
+        self.player.stopSound(soundId)
+        self.holdSounds.pop(soundId, None)
+
     def stopSounds(self):
+        self.holdSounds.clear()
         self.mixer.stop()
         self.player.stop()
 
+    def preview(self, soundId):
+        """'Prova' button: plays the selected part, or stops it if it is already playing."""
+        if self.isPlaying(soundId):
+            self.stopSound(soundId)
+        else:
+            self.trigger(soundId, force=True)
+
+    def press(self, soundId):
+        """The sound's key went down: what happens depends on the sound's mode."""
+        sound = self.find(soundId)
+        if not sound:
+            return
+        if sound['mode'] == 'toggle' and self.isPlaying(soundId):
+            self.stopSound(soundId)
+            return
+        if sound['mode'] == 'hold':
+            self.holdSounds[soundId] = frozenset(sound['combo'])
+        self.trigger(soundId)
+
     def trigger(self, soundId, force=False):
         """Starts a sound. Called from the hook thread, the UI or the preview button."""
-        sound, samples = self.find(soundId), self.samples.get(soundId)
-        if not sound or samples is None:
+        sound = self.find(soundId)
+        samples = self.segment(sound) if sound else None
+        if samples is None:
             return
         gain = sound['volume'] / 100 * float(self.plugin.setting('soundboardVolume') or 100) / 100
         engine = self.plugin.engine
@@ -485,7 +571,8 @@ class Soundboard(QObject):
 
     def _save(self):
         self.plugin.context.setData('soundboard', dict(
-            sounds=[dict(id=s['id'], name=s['name'], path=s['path'], volume=s['volume'], combo=list(s['combo'])) for s in self.sounds],
+            sounds=[dict(id=s['id'], name=s['name'], path=s['path'], volume=s['volume'], start=s['start'], end=s['end'], mode=s['mode'],
+                                combo=list(s['combo'])) for s in self.sounds],
             antiNoise=list(self.antiCombo)))
 
     # keyboard hook (runs on the hook thread; never blocks a key) -------------------------------------------
@@ -514,6 +601,9 @@ class Soundboard(QObject):
                         result, self.capture = dict(target=self.capture['target'], combo=self.capture['seen']), None
                         self._captured.emit(result)
                     return False
+                for soundId, combo in list(self.holdSounds.items()):
+                    if key in combo:
+                        self.stopSound(soundId)
                 if self.holdCombo is not None and key in self.holdCombo:
                     self.holdCombo = None
                     self._antiRequest.emit('release')
@@ -521,7 +611,7 @@ class Soundboard(QObject):
         if action:
             kind, ref = action
             if kind == 'sound':
-                self.trigger(ref)
+                self.press(ref)
             else:
                 self._anti()
         return False

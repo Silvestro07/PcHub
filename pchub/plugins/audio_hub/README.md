@@ -1,4 +1,4 @@
-# Audio Hub 2.2 — plugin PC Hub
+# Audio Hub 2.3 — plugin PC Hub
 
 ## Aggiorna Audio Hub già installato
 Usa **Audio-Hub-2.1.0-update.zip** da **Impostazioni → Aggiornamenti →
@@ -20,6 +20,10 @@ Scheda **Soundboard**:
 - **Tasto a scelta**: qualsiasi tasto o combinazione (anche più tasti insieme). Premi **Imposta tasto**,
   premi e rilascia la combinazione: hai **10 secondi** per premere **Conferma**, altrimenti viene scartata.
   Esc da solo annulla; una combinazione già usata viene rifiutata. I tasti arrivano comunque all'app in primo piano.
+- **Taglio**: per ogni suono scegli *Inizio* e *Fine* in secondi (Fine = "Fino alla fine"): suona solo quel tratto.
+  *Prova* riproduce il tratto e, premuto di nuovo, lo ferma.
+- **Stesso tasto**: per ogni suono scegli cosa fa una nuova pressione: *Ripartire da capo*, *Fermare se sta suonando*
+  oppure *Suona solo tenendo premuto*. Lo stop ha una dissolvenza di 5 ms per evitare scatti.
 - **Fuori dal filtro**: i suoni sono mixati nel microfono virtuale *dopo* il filtro antirumore, quindi non vengono
   soppressi. Si sentono nelle app solo se il microfono virtuale è in funzione; in cuffia si sentono se l'opzione
   di ascolto è attiva (o se il microfono virtuale è fermo). Il muto totale silenzia anche la soundboard.
