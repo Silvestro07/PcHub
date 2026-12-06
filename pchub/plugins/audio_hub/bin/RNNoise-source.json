@@ -1,0 +1,11 @@
+{
+  "binarySource": "https://github.com/yyyutakaaa/Muted",
+  "binaryCommit": "8d377f77bc9855c698642f0f2df2d11d92cf94a1",
+  "binaryPath": "src/Muted.Audio.Windows/runtimes/win-x64/native/rnnoise.dll",
+  "binaryGitBlob": "7801f037d1ea8bbde3655556afca8b1464449b59",
+  "binarySha256": "8dafd04f5800824cbb19d86cba65b5aa3436bae0f28930d49841a8cf1f4d53a2",
+  "upstream": "https://github.com/xiph/rnnoise",
+  "upstreamCommit": "70f1d256acd4b34a572f999a05c87bf00b67730d",
+  "model": "full",
+  "license": "BSD-3-Clause"
+}

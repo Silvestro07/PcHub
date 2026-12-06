@@ -1,0 +1,491 @@
+"""Audio Hub: mixer, global controls and local microphone processing for PC Hub."""
+from PySide6.QtCore import QTimer, Signal
+import time
+from pchub.core.i18n import T
+from pchub.core.plugin_api import PluginBase, HomeWidgetSpec, TrayEntry
+from pchub.core.settings_schema import HotkeySetting, Section, Slider, Toggle, Choice, TextInput
+from .audio import WindowsAudio
+
+KEYS = [
+    ('allHotkey', 'Muto totale / ripristina', 'toggleAll', 'Ctrl+Alt+F10'),
+    ('micHotkey', 'Muto microfono', 'toggleMic', 'Ctrl+Alt+M'),
+    ('outputHotkey', 'Muto uscita corrente', 'toggleOutput', ''),
+    ('volumeUpHotkey', 'Volume uscita +', 'outputUp', ''),
+    ('volumeDownHotkey', 'Volume uscita −', 'outputDown', ''),
+    ('micUpHotkey', 'Livello microfono +', 'micUp', ''),
+    ('micDownHotkey', 'Livello microfono −', 'micDown', ''),
+    ('cycleHotkey', 'Prossima uscita audio', 'cycleOutput', ''),
+    ('cycleMicHotkey', 'Prossimo microfono', 'cycleInput', ''),
+    ('appUpHotkey', 'Volume app selezionata +', 'appUp', ''),
+    ('appDownHotkey', 'Volume app selezionata −', 'appDown', ''),
+    ('appMuteHotkey', 'Muto app selezionata', 'toggleSelectedApp', ''),
+    ('processHotkey', 'Avvia / ferma microfono virtuale', 'toggleProcessing', ''),
+    ('suppressHotkey', 'Attiva / escludi soppressione', 'toggleSuppression', ''),
+    ('modeHotkey', 'Prossimo filtro rumore', 'cycleMode', ''),
+    ('refreshHotkey', 'Aggiorna dispositivi e mixer', 'refresh', ''),
+]
+MODES = [('deepfilter','DeepFilterNet3 · qualità voce'),('rnnoise', 'RNNoise · CPU leggero'), ('spectral', 'Spettrale · rumore costante'),
+         ('gate', 'Gate · base e leggero'), ('off', 'Nessun filtro')]
+
+class Plugin(PluginBase):
+    pluginId = 'audio_hub'
+    name = T('Audio Hub', 'Audio Hub')
+    description = T('Mixer app, controlli rapidi e microfono con riduzione del rumore.',
+                    'App mixer, quick controls and microphone noise reduction.')
+    icon, version, author = 'headphones', '2.2.0', 'PC Hub'
+    settingsInPage = True
+    changed = Signal()
+    settingUpdated = Signal(str, object)
+    settingsSchema = [
+        Section('Controlli e aspetto'),
+        Slider('volumeStep', 'Passo volume delle scorciatoie', 1, 20, 5, suffix='%'),
+        Slider('refreshMs', 'Aggiornamento mixer', 500, 5000, 1500, step=100, suffix=' ms', pinnable=False),
+        Toggle('rememberApps', 'Ricorda volume e muto delle app', True),
+        Toggle('showInactive', 'Mostra anche le app in pausa', True),
+        Toggle('compact', 'Righe compatte nel mixer', True),
+        Toggle('sounds','Suoni di conferma',True),
+        Slider('soundVolume','Volume dei suoni',0,100,45,suffix='%'),
+        Section('Microfono virtuale'),
+        TextInput('virtualName', 'Nome del microfono virtuale', 'Audio Hub Microphone'),
+        Toggle('autoMic','Microfono sempre attivo con PC Hub · avvio e riconnessione automatici',True),
+        Choice('noiseMode', 'Filtro rumore', MODES, 'deepfilter'),
+        Toggle('suppression', 'Soppressione abilitata', True),
+        Slider('strength', 'Intensità del filtro', 0, 100, 100, suffix='%'),
+        Slider('gateDb', 'Soglia gate', -70, -15, -45, suffix=' dB'),
+        Slider('micGain', 'Guadagno microfono elaborato', -12, 18, 0, suffix=' dB'),
+        Slider('bufferMs', 'Buffer del microfono', 20, 150, 40, step=10, suffix=' ms'),
+        Section('Soundboard · i tasti si assegnano nella scheda Soundboard'),
+        Toggle('soundboardEnabled', 'Soundboard attivo', True),
+        Slider('soundboardVolume', 'Volume generale della soundboard', 0, 100, 100, suffix='%'),
+        Toggle('soundboardMonitor', 'Ascolta i suoni anche in cuffia mentre il microfono virtuale è attivo', True),
+        Choice('antiNoiseMode', 'Tasto anti-rumore', [('toggle', 'Premi per attivare / disattivare'),
+                                                     ('hold', 'Tieni premuto per disattivare')], 'toggle'),
+        Section('Scorciatoie globali · lascia vuoto per disabilitare'),
+        *[HotkeySetting(key, label, action=action, default=default, icon='keyboard')
+          for key, label, action, default in KEYS],
+    ]
+
+    def __init__(self, context):
+        super().__init__(context)
+        self.backend = None
+        self.data = dict(outputs=[], inputs=[], sessions=[])
+        self.error = ''
+        self.allMuted, self.muteRestore, self._refreshing = False, {}, False
+        self.engine, self.processingStatus = None, 'Fermo'
+        self.appPrefs = context.getData('appPrefs', {})
+        self.seenSessions = set()
+        self.selectedApp = context.getData('selectedApp', '')
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.feedback=None
+        self._mutePending=False
+        self.pendingRestore={}
+        self._cueToken=0
+        self._outputPending={}
+        self.manualPause=False
+        self.nextReconnect=0
+        self._stopping=False
+        self._manualEngine=False
+        self.soundboard=None
+
+    def start(self):
+        if self.backend:
+            return
+        try:
+            self._stopping=False
+            self.manualPause=False
+            self.nextReconnect=0
+            self.backend = WindowsAudio()
+            if not self.context.getData('upgrade21',False):
+                self.setSetting('noiseMode','deepfilter')
+                self.context.setData('upgrade21',True)
+            self.seenSessions.clear()
+            self.muteRestore = self.context.getData('muteRestore', {})
+            if self.muteRestore:
+                self.restoreAll()
+            self.refresh()
+            self.timer.start(int(self.setting('refreshMs') or 1500))
+            self.startSoundboard()
+        except Exception as error:
+            self.error = str(error)
+            self.changed.emit()
+
+    def startSoundboard(self):
+        try:
+            if self.soundboard is None:
+                from .soundboard import Soundboard
+                self.soundboard=Soundboard(self)
+                self.soundboard.notice.connect(lambda text: self.context.notify('Audio Hub', text))
+                self.soundboard.changed.connect(self.changed)
+            self.soundboard.start()
+        except Exception as error:
+            log=getattr(self.context,'log',None)
+            if log: log.warning('Soundboard start failed: %s',error)
+
+    def stop(self):
+        if self.soundboard:
+            self.soundboard.stop()
+        self._stopping=True
+        self._cueToken+=1
+        self._outputPending.clear()
+        if self._mutePending:
+            self.muteRestore=self.pendingRestore
+        self._mutePending=False
+        self.timer.stop()
+        if self.engine:
+            self.engine.stop()
+        if self.backend:
+            self.restoreAll()
+            self.backend.close()
+            self.backend = None
+        self.changed.emit()
+
+    def refresh(self):
+        if not self.backend or self._refreshing:
+            return
+        self._refreshing = True
+        try:
+            self.data = self.backend.snapshot()
+            if not self.allMuted and self.muteRestore:
+                available = {d['id'] for d in self.data['outputs'] + self.data['inputs']}
+                for device_id in list(self.muteRestore):
+                    if device_id in available:
+                        self.backend.set_endpoint(device_id, muted=self.muteRestore[device_id])
+                        for device in self.data['outputs'] + self.data['inputs']:
+                            if device['id'] == device_id:
+                                device['muted'] = self.muteRestore[device_id]
+                        del self.muteRestore[device_id]
+                self.context.setData('muteRestore', self.muteRestore)
+            if self.allMuted:
+                for device in self.data['outputs'] + self.data['inputs']:
+                    if device['id'] not in self.muteRestore:
+                        self.muteRestore[device['id']] = device['muted']
+                        self.context.setData('muteRestore', self.muteRestore)
+                    if not device['muted']:
+                        self.backend.set_endpoint(device['id'], muted=True)
+                        device['muted'] = True
+            if self.setting('rememberApps'):
+                for session in self.data['sessions']:
+                    session_key = (session['device'], session['id'])
+                    if session_key in self.seenSessions:
+                        continue
+                    pref = self.appPrefs.get(session.get('app_key', ''), {})
+                    changes = {key: value for key, value in pref.items()
+                               if key in ('volume', 'muted') and session.get(key) != value}
+                    if changes:
+                        try:
+                            self.backend.set_session(session['device'], session['id'], **changes)
+                            session.update(changes)
+                        except OSError:
+                            continue
+            self.seenSessions = {(s['device'], s['id']) for s in self.data['sessions']}
+            self.error = ''
+        except Exception as error:
+            self.error = str(error)
+            self.data = dict(outputs=[], inputs=[], sessions=[])
+        finally:
+            self._refreshing = False
+        self.ensureMicrophone()
+        self.changed.emit()
+
+    def perform(self, method, *args, _quiet=False, **kwargs):
+        if not self.backend:
+            return
+        if not _quiet and method=='set_endpoint' and 'muted' in kwargs:
+            self._outputPending.pop(args[0],None)
+        output=self.default('outputs')
+        if not _quiet and method=='set_endpoint' and kwargs.get('muted') is True and output and args[0]==output['id']:
+            device_id=args[0]
+            token=object()
+            backend=self.backend
+            self._outputPending[device_id]=token
+            def apply():
+                if self._stopping or self.backend is not backend or self._outputPending.get(device_id) is not token:
+                    return
+                del self._outputPending[device_id]
+                self.perform(method,*args,_quiet=True,**kwargs)
+            self.cue('off',apply)
+            QTimer.singleShot(1000,self,apply)
+            return
+        try:
+            getattr(self.backend, method)(*args, **kwargs)
+        except Exception as error:
+            self.fail(error)
+            return
+        self.refresh()
+        if not _quiet:
+            if 'muted' in kwargs: self.cue('off' if kwargs['muted'] else 'on')
+            elif method=='set_default': self.cue('change')
+
+    def cue(self,kind,callback=None):
+        output=self.default('outputs')
+        if not self.setting('sounds') or not self.setting('soundVolume') or not output or output['muted']:
+            if callback: callback()
+            return
+        if self.feedback is None:
+            from .feedback import Feedback
+            self.feedback=Feedback(self)
+        self.feedback.play(kind,int(self.setting('soundVolume')),output['name'],callback)
+
+    def fail(self, error):
+        self.error = str(error)
+        self.context.notify('Audio Hub', self.error)
+        self.changed.emit()
+
+    def default(self, kind):
+        return next((d for d in self.data[kind] if d['default']), None)
+
+    def toggle(self, kind):
+        if self.allMuted:
+            return self.fail('Muto totale attivo: premi Ripristina audio prima di modificare il muto.')
+        self.refresh()
+        item = self.default(kind)
+        if item:
+            pending=item['id'] in self._outputPending
+            self.perform('set_endpoint', item['id'], muted=False if pending else not item['muted'])
+        else:
+            self.fail('Nessun dispositivo predefinito disponibile.')
+
+    def toggleMic(self): self.toggle('inputs')
+    def toggleOutput(self): self.toggle('outputs')
+
+    def toggleAll(self):
+        if not self.backend:
+            return
+        self._outputPending.clear()
+        if self._mutePending:
+            self._cueToken+=1
+            self._mutePending=False
+            self.muteRestore=self.pendingRestore
+            self.pendingRestore={}
+            self.restoreAll()
+            self.refresh()
+            self.changed.emit()
+            return
+        if self.allMuted:
+            self.restoreAll()
+            self.refresh()
+            self.cue('on')
+        else:
+            self.refresh()
+            self._mutePending=True
+            self.pendingRestore=self.muteRestore | {d['id']:d['muted'] for d in self.data['outputs']+self.data['inputs']}
+            self.context.setData('muteRestore',self.pendingRestore)
+            # Microphones are silenced immediately; only speakers wait for the
+            # short acknowledgement, so speech never leaks during the cue.
+            for device in self.data['inputs']:
+                try: self.backend.set_endpoint(device['id'],muted=True)
+                except OSError: pass
+            self.updateEngine()
+            self._cueToken+=1
+            token=self._cueToken
+            def apply():
+                if token!=self._cueToken or not self._mutePending or not self.backend or self._stopping: return
+                self._mutePending=False
+                self.allMuted = True
+                self.muteRestore = self.pendingRestore
+                self.pendingRestore={}
+                self.context.setData('muteRestore', self.muteRestore)
+                self.updateEngine()
+                self.refresh()
+            self.cue('off',apply)
+            QTimer.singleShot(1000,self,apply)
+        self.refresh()
+
+    def restoreAll(self):
+        pending = {}
+        for device_id, muted in self.muteRestore.items():
+            try:
+                self.backend.set_endpoint(device_id, muted=muted)
+            except OSError:
+                pending[device_id] = muted
+        self.muteRestore = pending
+        self.context.setData('muteRestore', pending)
+        self.allMuted = False
+        self.updateEngine()
+        if pending:
+            self.context.notify('Audio Hub', 'Dispositivi scollegati: il ripristino verrà ritentato al prossimo avvio.')
+
+    def step(self, kind, direction):
+        self.refresh()
+        device = self.default(kind)
+        if device:
+            value = max(0, min(100, device['volume'] + direction * int(self.setting('volumeStep') or 5)))
+            self.perform('set_endpoint', device['id'], volume=value)
+
+    def outputUp(self): self.step('outputs', 1)
+    def outputDown(self): self.step('outputs', -1)
+    def micUp(self): self.step('inputs', 1)
+    def micDown(self): self.step('inputs', -1)
+
+    def cycle(self, kind):
+        self.refresh()
+        devices = self.data[kind]
+        if devices:
+            index = next((i for i, d in enumerate(devices) if d['default']), -1)
+            self.perform('set_default', devices[(index + 1) % len(devices)]['id'])
+
+    def cycleOutput(self): self.cycle('outputs')
+    def cycleInput(self): self.cycle('inputs')
+
+    def apps(self):
+        groups = {}
+        for session in self.data['sessions']:
+            key = session.get('app_key') or session['name'].casefold()
+            if key not in groups:
+                groups[key] = dict(key=key, name=session['name'], sessions=[], active=False)
+            group = groups[key]
+            group['sessions'].append(session)
+            group['active'] |= session['active']
+        for group in groups.values():
+            group['volume'] = max(s['volume'] for s in group['sessions'])
+            group['muted'] = all(s['muted'] for s in group['sessions'])
+            group['output'] = ' · '.join(sorted({s['output'] for s in group['sessions']}))
+        return sorted(groups.values(), key=lambda g: g['name'].casefold())
+
+    def setApp(self, key, **values):
+        if not self.backend:
+            return
+        if 'volume' in values:
+            values['volume'] = max(0, min(100, int(values['volume'])))
+        errors, applied = [], 0
+        for session in self.data['sessions']:
+            if (session.get('app_key') or session['name'].casefold()) == key:
+                try:
+                    self.backend.set_session(session['device'], session['id'], **values)
+                    applied += 1
+                except OSError as error:
+                    errors.append(str(error))
+        if applied:
+            self.appPrefs.setdefault(key, {}).update(values)
+            self.context.setData('appPrefs', self.appPrefs)
+        self.refresh()
+        if errors:
+            self.fail(errors[0])
+        elif 'muted' in values:
+            self.cue('off' if values['muted'] else 'on')
+
+    def setAppVolume(self, key, value): self.setApp(key, volume=value)
+    def setAppMute(self, key, value): self.setApp(key, muted=value)
+
+    def selectApp(self, key):
+        self.selectedApp = key
+        self.context.setData('selectedApp', key)
+        self.changed.emit()
+
+    def selected(self):
+        app = next((g for g in self.apps() if g['key'] == self.selectedApp), None)
+        if app is None:
+            self.fail('Scegli un’app nel menu "App per le scorciatoie" del mixer.')
+        return app
+
+    def appStep(self, direction):
+        self.refresh()
+        app = self.selected()
+        if app:
+            self.setAppVolume(app['key'], app['volume'] + direction * int(self.setting('volumeStep') or 5))
+
+    def appUp(self): self.appStep(1)
+    def appDown(self): self.appStep(-1)
+
+    def toggleSelectedApp(self):
+        self.refresh()
+        app = self.selected()
+        if app:
+            self.setAppMute(app['key'], not app['muted'])
+
+    def engineOptions(self):
+        return {k: self.setting(k) for k in ('noiseMode', 'suppression', 'strength', 'gateDb', 'micGain', 'bufferMs')} | {'muted': self.allMuted or self._mutePending}
+
+    def updateEngine(self):
+        if self.engine:
+            self.engine.configure(self.engineOptions())
+
+    def onSettingChanged(self, key, value):
+        if key == 'refreshMs':
+            self.timer.setInterval(int(value))
+        if key == 'soundboardEnabled' and self.soundboard:
+            self.soundboard.refresh()
+        self.updateEngine()
+        if key=='suppression': self.cue('on' if value else 'off')
+        elif key=='noiseMode': self.cue('change')
+        if key=='autoMic':
+            self.manualPause=not bool(value)
+            self.nextReconnect=0
+            if not value and self.engine: self.engine.stop()
+            self.ensureMicrophone()
+        self.settingUpdated.emit(key, value)
+        self.changed.emit()
+
+    def toggleSuppression(self): self.setSetting('suppression', not bool(self.setting('suppression')))
+
+    def cycleMode(self):
+        keys = [key for key, _ in MODES]
+        current = self.setting('noiseMode')
+        self.setSetting('noiseMode', keys[(keys.index(current) + 1) % len(keys)] if current in keys else keys[0])
+
+    def toggleProcessing(self):
+        if self.engine and self.engine.running:
+            self.manualPause=True
+            self.engine.stop()
+            self.cue('off')
+            return
+        self.manualPause=False
+        self.startProcessing(manual=True)
+
+    def ensureMicrophone(self):
+        if self._stopping or not self.backend or self.manualPause or not self.setting('autoMic'): return
+        if self.engine and self.engine.running: return
+        if time.monotonic()<self.nextReconnect: return
+        source=self.context.getData('sourceId',''); target=self.context.getData('cableOutputId','')
+        if not source or not target: return
+        ids={d['id'] for d in self.data['inputs']+self.data['outputs']}
+        if source not in ids or target not in ids:
+            self.processingStatus='In attesa del dispositivo · riconnessione automatica'
+            return
+        self.nextReconnect=time.monotonic()+5
+        self.startProcessing(manual=False)
+
+    def startProcessing(self,manual=False):
+        if not self.backend:
+            return self.fail('Avvia il plugin prima di attivare il microfono virtuale.')
+        source, target = self.context.getData('sourceId', ''), self.context.getData('cableOutputId', '')
+        if not source or not target:
+            return self.fail('Completa la configurazione nella scheda Microfono e filtri.')
+        try:
+            self._manualEngine=manual
+            if not self.engine:
+                from .processing import AudioEngine
+                self.engine = AudioEngine(self)
+                self.engine.status.connect(self._engineStatus)
+            self.engine.start(source, target, self.engineOptions())
+        except Exception as error:
+            self.processingStatus='In attesa · '+str(error)
+            self.nextReconnect=time.monotonic()+5
+            log=getattr(self.context,'log',None)
+            if log: log.warning('Microphone start failed: %s',error)
+            if manual: self.fail(error)
+
+    def _engineStatus(self, status):
+        self.processingStatus = status
+        log=getattr(self.context,'log',None)
+        if log: log.info('Microphone status: %s',status)
+        if status.startswith('In funzione') and self._manualEngine:
+            self._manualEngine=False
+            self.cue('on')
+        self.changed.emit()
+
+    def createPage(self):
+        from .ui import AudioPage
+        return AudioPage(self)
+
+    def trayEntries(self):
+        return [TrayEntry('all', 'Muto totale / ripristina', self.toggleAll, icon='volume-x'),
+                TrayEntry('mic', 'Muto microfono', self.toggleMic, icon='mic'),
+                TrayEntry('cycle', 'Prossima uscita', self.cycleOutput, icon='headphones'),
+                TrayEntry('processing', 'Avvia / ferma microfono virtuale', self.toggleProcessing, icon='mic')]
+
+    def homeWidgets(self):
+        from .ui import QuickWidget
+        return [HomeWidgetSpec('audio_hub.quick', self.name, lambda: QuickWidget(self),
+                               'Muto totale, uscita e microfono.', self.icon, 'wide')]
