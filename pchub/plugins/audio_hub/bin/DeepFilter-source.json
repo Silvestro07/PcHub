@@ -1,0 +1,8 @@
+{
+  "upstream": "https://github.com/Rikorose/DeepFilterNet",
+  "bridge": "https://github.com/Rygtx/DeepFilterNet-GUI",
+  "release": "v2026.4.2.1",
+  "model": "DeepFilterNet3",
+  "sha256": "d6678db7d4ffe4e603586a77b7cb321aa3852f6dc116251b20d22fa7565eab03",
+  "license": "MIT OR Apache-2.0"
+}
