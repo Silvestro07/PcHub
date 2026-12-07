@@ -1,4 +1,4 @@
-# Audio Hub 2.2 — plugin PC Hub
+# Audio Hub 2.3 — plugin PC Hub
 
 ## Aggiorna Audio Hub già installato
 Usa **Audio-Hub-2.1.0-update.zip** da **Impostazioni → Aggiornamenti →
@@ -38,14 +38,19 @@ Se Audio Hub non è mai stato installato, usa **Audio-Hub-2.1.0.zip** dalla pagi
 - Puoi cambiare passo volume, frequenza aggiornamento, righe compatte, app in
   pausa, memorizzazione volumi, filtro, intensità, guadagno, gate e buffer.
 
-## Soundboard e tasto anti-rumore (2.2)
+## Soundboard e tasto anti-rumore (2.2–2.3)
 - Scheda **Soundboard**: aggiungi file **WAV** (PCM 8/16/24/32 bit o float, qualsiasi
   frequenza, massimo 10 minuti). Il file viene copiato nei dati del plugin.
-- Per ogni suono: nome, volume, **secondo di inizio e di fine** (fine 0 = fino alla fine
-  del file), prova e tasto. Premendo di nuovo il tasto il suono riparte.
+- Per ogni suono: nome, volume (cursore o numero, 0–200%), **secondo di inizio e di fine**
+  (fine 0 = fino alla fine del file), prova e tasto.
+- Premendo di nuovo il tasto di un suono in riproduzione puoi scegliere se **fermarlo**
+  (predefinito) o **farlo ripartire** da capo.
+- **Senti anche tu i suoni**: una copia viene riprodotta sull'uscita predefinita di Windows
+  (cuffie/casse) con un volume separato. Non viene mai inviata al cavo virtuale, per
+  evitare anelli. Con il microfono virtuale fermo i suoni si sentono solo in cuffia.
 - I suoni vengono mixati nel microfono virtuale **dopo** il filtro anti-rumore, quindi
-  non vengono alterati. Funzionano solo con il microfono virtuale attivo e rispettano
-  il Muto totale. Il volume generale si regola nella stessa scheda.
+  non vengono alterati. Rispettano il Muto totale. Volume verso il microfono e volume in
+  cuffia si regolano nella stessa scheda.
 - Tasti: qualsiasi tasto o combinazione (anche senza Ctrl/Alt, anche più tasti normali).
   Dopo averla premuta hai **10 secondi per confermarla**; se non confermi resta il tasto
   precedente. Le combinazioni già usate da un altro suono vengono rifiutate.

@@ -1,9 +1,11 @@
 """Soundboard tab: sounds on any key or key combination, plus the anti-noise key."""
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QDoubleSpinBox, QSpinBox,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QDoubleSpinBox, QSpinBox, QSlider,
                                QFileDialog, QSizePolicy)
 from pchub.ui.widgets import Card, makeButton, makeLabel, setRole
 from pchub.ui.settings_form import SettingsForm
 from .soundboard import combo_text
+from .processing import is_virtual_output
 
 
 class KeyRow(QWidget):
@@ -105,6 +107,14 @@ class SoundRow(Card):
             grid.addWidget(makeLabel(label, 'muted'), 0, column)
             grid.addWidget(widget, 1, column)
         layout.addLayout(grid)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, 200)
+        self.slider.setAccessibleName('Volume del suono')
+        self.slider.valueChanged.connect(lambda v: self.volume.setValue(v) if self.slider.isSliderDown() else None)
+        self.slider.sliderReleased.connect(lambda: self.volume.setValue(self.slider.value()))
+        self.slider.actionTriggered.connect(lambda _: None if self.slider.isSliderDown()
+                                            else self.volume.setValue(self.slider.sliderPosition()))
+        layout.addWidget(self.slider)
         self.keys = KeyRow(plugin, self.soundId)
         layout.addWidget(self.keys)
         self.sync(sound)
@@ -119,6 +129,10 @@ class SoundRow(Card):
                 box.blockSignals(True)
                 box.setValue(value)
                 box.blockSignals(False)
+        if not self.slider.isSliderDown():
+            self.slider.blockSignals(True)
+            self.slider.setValue(self.volume.value())
+            self.slider.blockSignals(False)
         self.keys.sync()
 
 
@@ -151,7 +165,7 @@ class SoundboardPage(QWidget):
         buttons.addWidget(stop)
         buttons.addStretch()
         t.addLayout(buttons)
-        t.addWidget(SettingsForm([schema['soundboardVolume']], self.adapter))
+        t.addWidget(SettingsForm([schema[k] for k in ('soundKeyMode', 'soundboardVolume', 'soundboardMonitor', 'monitorVolume')], self.adapter))
         layout.addWidget(top)
         noise = Card(padding=16)
         n = QVBoxLayout(noise)
@@ -198,9 +212,18 @@ class SoundboardPage(QWidget):
         self.empty.setVisible(not plugin.sounds)
         self.noiseKey.sync()
         running = bool(plugin.engine and plugin.engine.running)
-        self.status.setText('Microfono virtuale attivo: la soundboard è pronta.' if running else
-                            'Microfono virtuale fermo: avvialo nella scheda Microfono e filtri per usare i suoni.')
-        setRole(self.status, 'muted' if running else 'danger')
+        local = plugin.monitorOutput()
+        if running:
+            text = 'Microfono virtuale attivo: la soundboard è pronta.'
+        elif local:
+            text = 'Microfono virtuale fermo: i suoni si sentono solo in cuffia. Avvialo in Microfono e filtri per inviarli.'
+        else:
+            text = 'Microfono virtuale fermo: avvialo nella scheda Microfono e filtri per usare i suoni.'
+        output = plugin.default('outputs')
+        if plugin.setting('soundboardMonitor') and output and is_virtual_output(output):
+            text += ' In cuffia non si sentono: l’uscita predefinita di Windows è il cavo virtuale.'
+        self.status.setText(text)
+        setRole(self.status, 'muted' if running or local else 'danger')
         active = bool(plugin.setting('suppression')) and not plugin.suppressionHeld
         self.noiseState.setText('Soppressione attiva' if active else
                                 'Soppressione esclusa · tasto premuto' if plugin.suppressionHeld else 'Soppressione esclusa')

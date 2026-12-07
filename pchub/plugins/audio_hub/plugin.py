@@ -10,6 +10,7 @@ from .audio import WindowsAudio
 from .soundboard import SoundMixer, KeyTracker, decode_wav, trim, generic, RATE
 
 CONFIRM_SECONDS = 10
+SOUND_KEY_MODES = [('stop', 'Ferma il suono'), ('restart', 'Fa ripartire il suono da capo')]
 NOISE_KEY_MODES = [('toggle', 'Premi per attivare / disattivare'), ('hold', 'Tieni premuto per disattivare')]
 
 KEYS = [
@@ -38,11 +39,12 @@ class Plugin(PluginBase):
     name = T('Audio Hub', 'Audio Hub')
     description = T('Mixer app, controlli rapidi, microfono con riduzione del rumore e soundboard.',
                     'App mixer, quick controls, microphone noise reduction and soundboard.')
-    icon, version, author = 'headphones', '2.2.0', 'PC Hub'
+    icon, version, author = 'headphones', '2.3.0', 'PC Hub'
     settingsInPage = True
     changed = Signal()
     settingUpdated = Signal(str, object)
     keyEvent = Signal(int, bool)
+    monitorError = Signal(str)
     settingsSchema = [
         Section('Controlli e aspetto'),
         Slider('volumeStep', 'Passo volume delle scorciatoie', 1, 20, 5, suffix='%'),
@@ -63,6 +65,10 @@ class Plugin(PluginBase):
         Slider('bufferMs', 'Buffer del microfono', 20, 150, 40, step=10, suffix=' ms'),
         Section('Soundboard e tasto anti-rumore'),
         Slider('soundboardVolume', 'Volume generale della soundboard', 0, 150, 100, suffix='%'),
+        Choice('soundKeyMode', 'Premendo di nuovo il tasto di un suono in riproduzione', SOUND_KEY_MODES, 'stop',
+               pinnable=False),
+        Toggle('soundboardMonitor', 'Senti anche tu i suoni · uscita predefinita di Windows', True),
+        Slider('monitorVolume', 'Volume dei suoni in cuffia', 0, 150, 80, suffix='%'),
         Choice('noiseKeyMode', 'Comportamento del tasto anti-rumore', NOISE_KEY_MODES, 'toggle', pinnable=False),
         Section('Scorciatoie globali · lascia vuoto per disabilitare'),
         *[HotkeySetting(key, label, action=action, default=default, icon='keyboard')
@@ -91,6 +97,9 @@ class Plugin(PluginBase):
         self._stopping=False
         self._manualEngine=False
         self.soundMixer = SoundMixer()
+        from .monitor import Monitor
+        self.monitor = Monitor(self.monitorError.emit)
+        self.monitorError.connect(self.fail)
         self.keyTracker = KeyTracker()
         self.sounds = [dict(s) for s in context.getData('soundboard', []) if isinstance(s, dict)]
         self.noiseKeys = list(context.getData('noiseKeys', []))
@@ -134,6 +143,7 @@ class Plugin(PluginBase):
         self.keyTracker.reset()
         self.suppressionHeld = False
         self.soundMixer.stop()
+        self.monitor.stop()
         self._cueToken+=1
         self._outputPending.clear()
         if self._mutePending:
@@ -408,6 +418,8 @@ class Plugin(PluginBase):
         return options | {'muted': self.allMuted or self._mutePending}
 
     def updateEngine(self):
+        if self.allMuted or self._mutePending:
+            self.monitor.stop()
         if self.engine:
             self.engine.configure(self.engineOptions())
 
@@ -417,6 +429,8 @@ class Plugin(PluginBase):
         self.updateEngine()
         if key=='suppression': self.cue('on' if value else 'off')
         elif key=='noiseMode': self.cue('change')
+        if key=='soundboardMonitor' and not value:
+            self.monitor.stop()
         if key=='noiseKeyMode' and self.suppressionHeld:
             self.suppressionHeld=False
             self.updateEngine()
@@ -672,6 +686,7 @@ class Plugin(PluginBase):
         if self.capture and self.capture['target'] == sound_id:
             self.cancelCapture()
         self.soundMixer.stop(sound_id)
+        self.monitor.stop(sound_id)
         self.soundCache.pop(sound_id, None)
         self.sounds.remove(sound)
         try:
@@ -690,7 +705,13 @@ class Plugin(PluginBase):
         sound = self.sound(sound_id)
         if not sound:
             return
-        if not (self.engine and self.engine.running):
+        if self.setting('soundKeyMode') == 'stop' and sound_id in self.soundMixer.playing() | self.monitor.mixer.playing():
+            self.soundMixer.stop(sound_id)
+            self.monitor.stop(sound_id)
+            return
+        microphone = bool(self.engine and self.engine.running)
+        output = self.monitorOutput()
+        if not microphone and not output:
             return self.fail('Soundboard: avvia il microfono virtuale, i suoni vengono inviati attraverso di esso.')
         try:
             samples = trim(self.soundSamples(sound_id), sound.get('start', 0), sound.get('end', 0))
@@ -698,11 +719,25 @@ class Plugin(PluginBase):
             return self.fail(f'Suono «{sound["name"]}» non riproducibile: {error}')
         if not len(samples):
             return self.fail(f'Suono «{sound["name"]}»: l’inizio è dopo la fine.')
-        gain = int(sound.get('volume', 100)) / 100 * int(self.setting('soundboardVolume') or 0) / 100
-        self.soundMixer.play(sound_id, samples, gain)
+        volume = int(sound.get('volume', 100)) / 100
+        if microphone:
+            self.soundMixer.play(sound_id, samples, volume * int(self.setting('soundboardVolume') or 0) / 100)
+        if output:
+            self.monitor.play(sound_id, samples, volume * int(self.setting('monitorVolume') or 0) / 100, output['name'])
+
+    def monitorOutput(self):
+        """Default Windows output for the local copy, or None (disabled, muted, or the virtual cable: no loop)."""
+        if not self.setting('soundboardMonitor') or not self.setting('monitorVolume') or self.allMuted or self._mutePending:
+            return None
+        from .processing import is_virtual_output
+        output = self.default('outputs')
+        if not output or output['muted'] or is_virtual_output(output):
+            return None
+        return output
 
     def stopSounds(self):
         self.soundMixer.stop()
+        self.monitor.stop()
 
     def createPage(self):
         from .ui import AudioPage

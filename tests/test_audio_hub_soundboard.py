@@ -113,5 +113,20 @@ def test_capture_confirm_expiry_hold_and_play(qtApp, tmp_path, monkeypatch):
     plugin._handleKey(0x42, False); plugin._handleKey(0x42, True)
     voice = plugin.soundMixer.voices[soundId]
     assert len(voice[0]) == 48000 and voice[2] == 0.5
+    plugin._handleKey(0x42, False); plugin._handleKey(0x42, True)        # same key again: stops (default)
+    assert soundId not in plugin.soundMixer.playing()
+    context.settings["soundKeyMode"] = "restart"
+    plugin._handleKey(0x42, False); plugin._handleKey(0x42, True)
+    plugin._handleKey(0x42, False); plugin._handleKey(0x42, True)
+    assert soundId in plugin.soundMixer.playing()
+
+    plays = []
+    plugin.monitor.play = lambda *args: plays.append(args)
+    plugin.engine = None                                                  # microphone off: headphones only
+    plugin.data["outputs"] = [dict(id="o", name="Cuffie", default=True, muted=False, volume=50)]
+    plugin.playSound(soundId)
+    assert plays and plays[-1][3] == "Cuffie" and abs(plays[-1][2] - 0.5 * 0.8) < 1e-9
+    plugin.data["outputs"] = [dict(id="c", name="CABLE Input (VB-Audio Virtual Cable)", default=True, muted=False, volume=50)]
+    assert plugin.monitorOutput() is None                                 # never into the virtual cable
     plugin.removeSound(soundId)
     assert not plugin.sounds and hooks.on              # noise key still bound: hook stays on
